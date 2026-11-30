@@ -33,3 +33,10 @@ class ConnectionLostError(Exception):
 
     def __init__(self, message: str = "Connection to the platform was lost") -> None:
         super().__init__(message)
+
+
+class SessionEndedError(Exception):
+    """The platform ended the session. Start a new session to keep playing the character."""
+
+    def __init__(self, message: str = "The platform ended this session") -> None:
+        super().__init__(message)

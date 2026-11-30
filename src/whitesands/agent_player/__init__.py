@@ -10,11 +10,12 @@ from whitesands.agent_player.errors import (
     ConnectionLostError,
     PlatformAuthError,
     ProtocolVersionError,
+    SessionEndedError,
     TurnFailedError,
     TurnTimeoutError,
 )
 from whitesands.agent_player.events import AgentEvent
-from whitesands.agent_player.protocol import Attempt, TokenUsage
+from whitesands.agent_player.protocol import Attempt, Relationship, Step, TokenUsage
 from whitesands.agent_player.turn_gate import AbortSignal
 
 __version__ = "1.3.0"
@@ -28,6 +29,9 @@ __all__ = [
     "ConnectionLostError",
     "PlatformAuthError",
     "ProtocolVersionError",
+    "Relationship",
+    "SessionEndedError",
+    "Step",
     "TokenUsage",
     "TurnFailedError",
     "TurnResult",

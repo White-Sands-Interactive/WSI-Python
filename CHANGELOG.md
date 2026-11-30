@@ -2,7 +2,10 @@
 
 ## 1.3.0
 
-- A platform session requires `player_id`, the character UUID from the web app. One platform key covers every character in the game. `start_session` sends that id as `playerId`. The offline test platform does not require one.
+- A platform session requires `player_id`, the character UUID from the web app. One platform key covers every character in the game. `start_session` sends that id as `playerId`. The offline test platform does not require one. A character this key cannot play fails `start()` with the platform's reason.
+- `start()` takes `memory`, `max_actions`, `subgoals`, and `own_instructions`. `memory=True` keeps memory and relationships on the platform, leaves the local `done` list off the view, and adds `observe()` and `relationships()`.
+- `turn()` includes `steps` when one turn played more than one game action. Subgoal calls are not steps. The platform owns `add_subgoal`, `update_subgoal`, and `complete_subgoal`. The SDK passes `subgoals` and emits a `subgoal` event.
+- `session_stopped` for a session this process did not stop, or a refused resume, raises `SessionEndedError` from the turn in flight and from later `turn()` calls, and emits `sessionEnded`.
 
 ## 1.2.0
 

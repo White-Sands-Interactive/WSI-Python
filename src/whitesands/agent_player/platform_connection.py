@@ -11,7 +11,12 @@ import json
 import uuid
 from typing import Any, Callable
 
-from whitesands.agent_player.errors import ConnectionLostError, PlatformAuthError, ProtocolVersionError
+from whitesands.agent_player.errors import (
+    ConnectionLostError,
+    PlatformAuthError,
+    ProtocolVersionError,
+    SessionEndedError,
+)
 from whitesands.agent_player.logger import log
 from whitesands.agent_player.mcp import SessionMuxTransport
 from whitesands.agent_player.protocol import PROTOCOL_VERSION, SDK_VERSION, SESSION_RESUME_GRACE_MS
@@ -32,6 +37,7 @@ class PlatformConnection:
         on_envelope: Callable[[dict[str, Any]], None],
         on_disconnect: Callable[[], None] | None = None,
         on_reconnect: Callable[[], None] | None = None,
+        on_session_lost: Callable[[str, str], None] | None = None,
         on_error: Callable[[BaseException], None] | None = None,
         sessions: Callable[[], list[dict[str, str]]] | None = None,
         logger: Any = None,
@@ -41,6 +47,7 @@ class PlatformConnection:
         self._on_envelope = on_envelope
         self._on_disconnect = on_disconnect
         self._on_reconnect = on_reconnect
+        self._on_session_lost = on_session_lost
         self._on_error = on_error
         self._sessions = sessions
         self._logger = logger
@@ -187,6 +194,9 @@ class PlatformConnection:
                 if not hello.done():
                     hello.set_exception(exc)
         finally:
+            # A socket that was already replaced must not stop the new one or reconnect.
+            if hello.done() and self._ws is not ws:
+                return
             self._stop_heartbeat()
             if self._ws is ws:
                 self._ws = None
@@ -246,13 +256,21 @@ class PlatformConnection:
             wait_kind = "start" if kind == "session_started" else "stop"
             self._settle(f"session:{session_id}:{wait_kind}", envelope=envelope)
             return
+        if kind == "error":
+            message = envelope.get("message")
+            self._settle(
+                f"session:{session_id}:start",
+                error=RuntimeError(message if isinstance(message, str) else ""),
+            )
+            return
         if kind == "session_resumed":
             self._settle(f"session:{session_id}:resume", envelope=envelope)
             return
         if kind == "resume_err":
+            message = envelope.get("message")
             self._settle(
                 f"session:{session_id}:resume",
-                error=ConnectionLostError(str(envelope.get("message") or "resume failed")),
+                error=SessionEndedError(message if isinstance(message, str) else ""),
             )
 
     def _settle(self, key: str, envelope: dict[str, Any] | None = None, error: BaseException | None = None) -> None:
@@ -305,7 +323,13 @@ class PlatformConnection:
                         "sessionToken": session["session_token"],
                     }
                 )
-                await future
+                try:
+                    await future
+                except SessionEndedError as exc:
+                    # The platform restarted or let this session expire. The
+                    # socket stays up. Only this session is gone.
+                    if self._on_session_lost is not None:
+                        self._on_session_lost(session["session_id"], str(exc))
             if self._on_reconnect is not None:
                 self._on_reconnect()
         except asyncio.CancelledError:

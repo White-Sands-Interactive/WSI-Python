@@ -8,11 +8,12 @@ from typing import Any
 
 @dataclass(frozen=True)
 class AgentEvent:
-    """One action, retry, failure, or connection change.
+    """One action, retry, failure, memory change, or connection change.
 
     ``disconnected`` and ``reconnected`` have no session id. The other events
-    do. ``type`` is ``action``, ``retry``, ``turnFailed``, ``disconnected``,
-    or ``reconnected``.
+    do. ``type`` is ``action``, ``retry``, ``turnFailed``, ``subgoal``,
+    ``memory``, ``relationship``, ``sessionEnded``, ``disconnected``, or
+    ``reconnected``.
     """
 
     type: str
@@ -20,3 +21,9 @@ class AgentEvent:
     action: str | None = None
     args: dict[str, Any] | None = None
     error: str | None = None
+    about: str | None = None
+    note: str | None = None
+    affinity: int | None = None
+    label: str | None = None
+    change: int | None = None
+    because: str | None = None
