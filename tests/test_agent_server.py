@@ -308,6 +308,57 @@ async def _earlier_actions():
         await agents.close()
 
 
+def test_own_instructions_replaces_the_default_prompt():
+    asyncio.run(_own_instructions())
+
+
+async def _own_instructions():
+    seen = {}
+
+    class Recording:
+        async def start_session(self, request):
+            seen["instructions"] = request.instructions
+
+        async def stop_session(self, session_id):
+            del session_id
+
+        async def close(self):
+            return None
+
+    agents = AgentServer(inline=Recording(), instructions="Server prompt", memory_path=False)
+    await agents.start(TinyWorld(), instructions="Only this.", own_instructions=True)
+    assert seen["instructions"] == "Only this."
+    await agents.close()
+
+
+def test_platform_memory_omits_done_and_leaves_other_sessions_on_the_file():
+    asyncio.run(_platform_memory())
+
+
+async def _platform_memory():
+    views = []
+    with tempfile.TemporaryDirectory() as directory:
+        agents = AgentServer(
+            memory_path=str(Path(directory) / "memory.sqlite"),
+            inline=_platform_that_records_views(
+                [
+                    ToolCall("move", {"dx": 1}),
+                    ToolCall("move", {"dx": 2}),
+                ],
+                views,
+            ),
+        )
+        remembered = await agents.start(TinyWorld(), name="Ada", memory=True)
+        local = await agents.start(TinyWorld(), name="Bea")
+        await remembered.turn()
+        await local.turn()
+        assert "done" not in _view_from_prompt(views[0])
+        assert _done_from_prompt(views[1]) == []
+        assert remembered.relationships() == {}
+        remembered.observe("Alex said hello", "Alex")
+        await agents.close()
+
+
 def test_memory_off_omits_done_from_the_view():
     asyncio.run(_memory_off())
 

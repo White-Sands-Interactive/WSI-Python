@@ -49,6 +49,26 @@ class Attempt:
     error: str
 
 
+@dataclass(frozen=True)
+class Step:
+    """One game action inside a turn that played more than one."""
+
+    action: str
+    args: dict[str, Any]
+    result: Any = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class Relationship:
+    """How a character feels about one person. affinity runs from -100 to 100."""
+
+    about: str
+    affinity: int
+    label: str
+    note: str | None = None
+
+
 @dataclass
 class TurnReport:
     ok: bool
@@ -60,6 +80,7 @@ class TurnReport:
     attempt_details: list[Attempt] = field(default_factory=list)
     usage: TokenUsage | None = None
     connection_lost: bool = False
+    steps: list[Step] | None = None
 
 
 def turn_report_from_wire(data: dict[str, Any]) -> TurnReport:
@@ -94,4 +115,52 @@ def turn_report_from_wire(data: dict[str, Any]) -> TurnReport:
         attempt_details=details,
         usage=usage,
         connection_lost=bool(data.get("connectionLost")),
+        steps=_steps_from_wire(data.get("steps")),
     )
+
+
+def relationships_from_wire(data: Any) -> dict[str, Relationship]:
+    """Read session_started.relationships, keyed by about in lower case."""
+    found: dict[str, Relationship] = {}
+    if not isinstance(data, list):
+        return found
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        about = item.get("about")
+        if not isinstance(about, str):
+            continue
+        note = item.get("note")
+        found[about.lower()] = Relationship(
+            about=about,
+            affinity=_whole(item.get("affinity")),
+            label=str(item.get("label") or "stranger"),
+            note=note if isinstance(note, str) and note else None,
+        )
+    return found
+
+
+def _steps_from_wire(data: Any) -> list[Step] | None:
+    if not isinstance(data, list) or not data:
+        return None
+    steps: list[Step] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        args = item.get("args")
+        error = item.get("error")
+        steps.append(
+            Step(
+                action=str(item.get("action") or ""),
+                args=dict(args) if isinstance(args, dict) else {},
+                result=item.get("result"),
+                error=error if isinstance(error, str) and error else None,
+            )
+        )
+    return steps or None
+
+
+def _whole(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    return int(value)

@@ -151,6 +151,7 @@ result = await ada.turn(timeout_ms=30_000, signal=signal)
 | `result` | What your method returned, after a JSON round trip |
 | `attempts` | `1`, or `2` when the first call failed and the retry succeeded |
 | `usage` | `prompt_tokens` and `completion_tokens` for that turn |
+| `steps` | Every game action when the turn played more than one. Absent on a one-action turn. Subgoal, `remember`, and `feel` calls are not steps |
 
 The default timeout is 60 seconds. Pass `signal` to abort the wait. `AbortSignal` is the built-in signal: call `signal.abort()` and `turn()` raises. Any object with `aborted`, `reason`, and `add_abort_listener` works the same way.
 
@@ -173,6 +174,7 @@ async with AgentServer() as agents:
 | `TurnFailedError` | The action and the retry both failed. `error.attempts` lists both calls |
 | `TurnTimeoutError` | The platform did not finish within `timeout_ms` |
 | `ConnectionLostError` | The socket dropped and the session could not be resumed |
+| `SessionEndedError` | The platform ended the session, or a resume was refused. Later `turn()` calls fail at once. Start a new session to keep playing |
 
 The SDK reconnects with backoff. A disconnected session can be resumed for 30 seconds.
 
@@ -213,6 +215,10 @@ stop = ada.on(lambda event: print(event.type, event.action))
 | `action` | `session_id`, `action`, `args` |
 | `retry` | `session_id`, `action`, `args`, `error` |
 | `turnFailed` | `session_id`, `error`, and `action` / `args` when the retry was a real tool |
+| `subgoal` | `session_id`, `action`, `args`, and `error` when the platform rejected the call |
+| `memory` | `session_id`, `about`, `note` |
+| `relationship` | `session_id`, `about`, `affinity`, `label`, `change`, `because` |
+| `sessionEnded` | `session_id`, `error` |
 | `disconnected` | none. No `session_id` |
 | `reconnected` | none. No `session_id` |
 
@@ -242,9 +248,13 @@ agents = AgentServer(memory_path="saves/agents.sqlite")
 
 `memory_path=False` turns the log off. The view then has no `done` field.
 
+`memory=True` on `start()` is different. The platform keeps that character's memory and relationships, including across sessions. That session's view has no local `done` list. `handle.observe(text, about)` adds an event without a turn, and only while the socket is up. `handle.relationships()` reads how the character feels about people, keyed by lower-case name. An inline platform has nowhere to send `observe`.
+
+`max_actions` asks the platform to play that many game actions in one turn, from 1 to 4. `subgoals=False` takes away `add_subgoal`, `update_subgoal`, and `complete_subgoal`. The platform owns those tools. This SDK only forwards the flag and emits `subgoal` when the platform reports one.
+
 ### Goal and instructions
 
-`goal` is added to the model prompt for that character. `instructions` on `start()` is appended to the default prompt. `instructions` on `AgentServer` replaces the default prompt for every character on that server.
+`goal` is added to the model prompt for that character. `instructions` on `start()` is appended to the default prompt. `instructions` on `AgentServer` replaces the default prompt for every character on that server. `own_instructions=True` sends only the `instructions` passed to that `start()`.
 
 ```python
 await agents.start(ferry, name="Ferryman", goal="Get the wolf, the goat, and the cabbage onto the far bank.")

@@ -2,14 +2,19 @@ import asyncio
 import json
 import threading
 
+from websockets.asyncio.server import serve
+
 from whitesands.agent_player import (
     AgentServer,
     PlatformAuthError,
     ProtocolVersionError,
+    Relationship,
+    SessionEndedError,
+    Step,
     TurnFailedError,
     TurnResult,
 )
-from whitesands.agent_player.protocol import PROTOCOL_VERSION, TokenUsage
+from whitesands.agent_player.protocol import PROTOCOL_VERSION, SDK_VERSION, TokenUsage
 
 PLAYER_ID = "3f6c2d1e-8b7a-4c5d-9e0f-1a2b3c4d5e6f"
 
@@ -39,6 +44,8 @@ async def _hello_errors():
         await outdated.close()
     assert platform["received"][0]["type"] == "hello"
     assert platform["received"][0]["protocolVersion"] == PROTOCOL_VERSION
+    assert platform["received"][0]["sdkVersion"] == "1.2.0"
+    assert SDK_VERSION == "1.2.0"
     await platform["close"]()
 
     platform = await _fake_platform({"code": "AUTH", "message": "bad key"})
@@ -266,6 +273,296 @@ async def _interrupt_leaves_the_turn():
         await platform["close"]()
 
 
+def test_start_sends_memory_flags_and_reads_relationships():
+    asyncio.run(_memory_flags())
+
+
+async def _memory_flags():
+    relationships = [
+        {"about": "Alex", "affinity": 10, "label": "acquaintance", "note": "brought coffee"},
+    ]
+    platform = await _fake_platform(relationships=relationships)
+    events = []
+    agents = AgentServer(platform_key="pk_test", memory_path=False)
+    agents._platform_url = platform["url"]
+    try:
+        agent = await agents.start(
+            Pawn(),
+            player_id=PLAYER_ID,
+            instructions="Only this.",
+            own_instructions=True,
+            memory=True,
+            max_actions=3,
+            subgoals=False,
+        )
+        agent.on(events.append)
+        started = next(item for item in platform["received"] if item["type"] == "start_session")
+        assert started["memory"] is True
+        assert started["maxActions"] == 3
+        assert started["subgoals"] is False
+        assert started["instructions"] == "Only this."
+        assert agent.relationships() == {
+            "alex": Relationship(about="Alex", affinity=10, label="acquaintance", note="brought coffee"),
+        }
+
+        socket = platform["sockets"][-1]
+        await socket.send(
+            json.dumps(
+                {
+                    "type": "session_event",
+                    "sessionId": agent.session_id,
+                    "event": "subgoal",
+                    "action": "add_subgoal",
+                    "args": {"objective": "reach the far side", "id": "1"},
+                }
+            )
+        )
+        await socket.send(
+            json.dumps(
+                {
+                    "type": "session_event",
+                    "sessionId": agent.session_id,
+                    "event": "memory",
+                    "error": "rejected",
+                    "args": {"about": "Alex", "note": "nope"},
+                }
+            )
+        )
+        await socket.send(
+            json.dumps(
+                {
+                    "type": "session_event",
+                    "sessionId": agent.session_id,
+                    "event": "memory",
+                    "args": {"about": "Alex", "note": "Alex loves surfing."},
+                }
+            )
+        )
+        await socket.send(
+            json.dumps(
+                {
+                    "type": "session_event",
+                    "sessionId": agent.session_id,
+                    "event": "relationship",
+                    "args": {
+                        "about": "Alex",
+                        "change": 10,
+                        "affinity": 20,
+                        "label": "friend",
+                        "because": "brought me coffee",
+                    },
+                }
+            )
+        )
+        await socket.send(
+            json.dumps(
+                {
+                    "type": "session_event",
+                    "sessionId": agent.session_id,
+                    "event": "subgoal",
+                    "action": "update_subgoal",
+                    "args": {"id": "1", "progress": "halfway"},
+                    "error": "too long",
+                }
+            )
+        )
+        await _wait_for(lambda: any(event.type == "subgoal" and event.error == "too long" for event in events))
+        assert [event.type for event in events] == ["subgoal", "memory", "relationship", "subgoal"]
+        assert events[0].action == "add_subgoal"
+        assert events[0].args == {"objective": "reach the far side", "id": "1"}
+        assert events[0].error is None
+        assert events[1].about == "Alex"
+        assert events[1].note == "Alex loves surfing."
+        assert events[2].affinity == 20
+        assert events[2].change == 10
+        assert events[2].label == "friend"
+        assert events[2].because == "brought me coffee"
+        assert events[3].error == "too long"
+        assert agent.relationships()["alex"] == Relationship(
+            about="Alex",
+            affinity=20,
+            label="friend",
+            note="brought me coffee",
+        )
+
+        agent.observe('Alex said to you: "Morning!"', "Alex")
+        agent.observe("", "Alex")
+        await _wait_for(lambda: any(item.get("type") == "observe" for item in platform["received"]))
+        observed = [item for item in platform["received"] if item.get("type") == "observe"]
+        assert observed == [
+            {
+                "type": "observe",
+                "sessionId": agent.session_id,
+                "text": 'Alex said to you: "Morning!"',
+                "about": "Alex",
+            }
+        ]
+
+        turn = asyncio.create_task(agent.turn(timeout_ms=5_000))
+        await asyncio.sleep(0.05)
+        await socket.send(
+            json.dumps(
+                {
+                    "type": "turn_result",
+                    "sessionId": agent.session_id,
+                    "ok": True,
+                    "action": "move",
+                    "args": {"dx": 1},
+                    "result": {"x": 1},
+                    "attempts": 1,
+                    "usage": {"promptTokens": 4, "completionTokens": 2},
+                    "steps": [
+                        {"action": "move", "args": {"dx": 1}, "result": {"x": 1}},
+                        {"action": "move", "args": {"dx": 2}, "result": {"x": 3}, "error": "blocked"},
+                    ],
+                }
+            )
+        )
+        assert await turn == TurnResult(
+            action="move",
+            args={"dx": 1},
+            result={"x": 1},
+            attempts=1,
+            usage=TokenUsage(4, 2),
+            steps=[
+                Step(action="move", args={"dx": 1}, result={"x": 1}),
+                Step(action="move", args={"dx": 2}, result={"x": 3}, error="blocked"),
+            ],
+        )
+    finally:
+        await agents.close()
+        await platform["close"]()
+
+
+def test_a_rejected_character_fails_start_and_drops_the_session():
+    asyncio.run(_rejected_character())
+
+
+async def _rejected_character():
+    message = f"No character with ID {PLAYER_ID} for this game. Characters available: Inspector"
+    platform = await _fake_platform(start_error=message)
+    agents = AgentServer(platform_key="pk_test", memory_path=False)
+    agents._platform_url = platform["url"]
+    try:
+        try:
+            await agents.start(Pawn(), player_id=PLAYER_ID)
+            raise AssertionError("expected the platform error")
+        except RuntimeError as error:
+            assert str(error) == message
+        assert agents._sessions == {}
+        assert any(item.get("type") == "stop_session" for item in platform["received"])
+    finally:
+        await agents.close()
+        await platform["close"]()
+
+
+def test_a_platform_stop_ends_the_turn_and_later_turns():
+    asyncio.run(_platform_stop())
+
+
+async def _platform_stop():
+    platform = await _fake_platform()
+    events = []
+    agents = AgentServer(platform_key="pk_test", memory_path=False)
+    agents._platform_url = platform["url"]
+    try:
+        agent = await agents.start(Pawn(), player_id=PLAYER_ID)
+        agent.on(events.append)
+        turn = asyncio.create_task(agent.turn(timeout_ms=5_000))
+        await asyncio.sleep(0.05)
+        await platform["sockets"][-1].send(
+            json.dumps(
+                {
+                    "type": "session_stopped",
+                    "sessionId": agent.session_id,
+                    "error": "model request failed (503)",
+                }
+            )
+        )
+        try:
+            await turn
+            raise AssertionError("expected SessionEndedError")
+        except SessionEndedError as error:
+            assert "model request failed (503)" in str(error)
+        assert any(
+            event.type == "sessionEnded" and event.error == "model request failed (503)" for event in events
+        )
+        started = asyncio.get_running_loop().time()
+        try:
+            await agent.turn(timeout_ms=5_000)
+            raise AssertionError("expected a later turn to fail")
+        except SessionEndedError:
+            pass
+        assert asyncio.get_running_loop().time() - started < 1
+
+        nxt = await agents.start(Pawn(), player_id=PLAYER_ID)
+        replay = asyncio.create_task(nxt.turn(timeout_ms=5_000))
+        await asyncio.sleep(0.05)
+        await platform["sockets"][-1].send(
+            json.dumps(
+                {
+                    "type": "turn_result",
+                    "sessionId": nxt.session_id,
+                    "ok": True,
+                    "action": "move",
+                    "args": {"dx": 1},
+                    "result": {"dx": 1},
+                    "attempts": 1,
+                    "usage": {"promptTokens": 1, "completionTokens": 1},
+                }
+            )
+        )
+        assert (await replay).action == "move"
+
+        quiet = []
+        nxt.on(quiet.append)
+        await nxt.stop()
+        await asyncio.sleep(0.05)
+        assert all(event.type != "sessionEnded" for event in quiet)
+    finally:
+        await agents.close()
+        await platform["close"]()
+
+
+def test_a_failed_resume_ends_that_session_and_stays_connected():
+    asyncio.run(_failed_resume())
+
+
+async def _failed_resume():
+    platform = await _fake_platform(forget_sessions=True)
+    events = []
+    agents = AgentServer(
+        platform_key="pk_test",
+        on_event=lambda event: events.append(event.type),
+        memory_path=False,
+    )
+    agents._platform_url = platform["url"]
+    try:
+        agent = await agents.start(Pawn(), player_id=PLAYER_ID)
+        turn = asyncio.create_task(agent.turn(timeout_ms=5_000))
+        await asyncio.sleep(0.05)
+        _abort(platform["sockets"][0])
+        try:
+            await turn
+            raise AssertionError("expected SessionEndedError")
+        except SessionEndedError as error:
+            assert "Session cannot be resumed" in str(error)
+        await _wait_for(lambda: "reconnected" in events)
+        assert "sessionEnded" in events
+        try:
+            await agent.turn(timeout_ms=5_000)
+            raise AssertionError("expected a later turn to fail")
+        except SessionEndedError:
+            pass
+        await asyncio.sleep(0.6)
+        assert len(platform["sockets"]) == 2
+        nxt = await agents.start(Pawn(), player_id=PLAYER_ID)
+        assert nxt.session_id != agent.session_id
+    finally:
+        await agents.close()
+        await platform["close"]()
+
+
 def _interrupt(agents: AgentServer) -> None:
     thread = threading.Thread(target=agents.interrupt)
     thread.start()
@@ -276,9 +573,15 @@ def _closed_error(error: BaseException) -> bool:
     return "closed" in str(error).lower() or type(error).__name__.startswith("ConnectionClosed")
 
 
-async def _fake_platform(hello_err=None, *, hold_hello=False, hold_start=False):
-    from websockets.asyncio.server import serve
-
+async def _fake_platform(
+    hello_err=None,
+    *,
+    hold_hello=False,
+    hold_start=False,
+    start_error=None,
+    forget_sessions=False,
+    relationships=None,
+):
     received = []
     sockets = []
 
@@ -309,9 +612,34 @@ async def _fake_platform(hello_err=None, *, hold_hello=False, hold_start=False):
                 elif kind == "start_session":
                     if hold_start:
                         continue
-                    await ws.send(json.dumps({"type": "session_started", "sessionId": envelope["sessionId"]}))
+                    if start_error:
+                        await ws.send(
+                            json.dumps(
+                                {
+                                    "type": "error",
+                                    "sessionId": envelope["sessionId"],
+                                    "message": start_error,
+                                }
+                            )
+                        )
+                    else:
+                        started = {"type": "session_started", "sessionId": envelope["sessionId"]}
+                        if relationships is not None:
+                            started["relationships"] = relationships
+                        await ws.send(json.dumps(started))
                 elif kind == "resume_session":
-                    await ws.send(json.dumps({"type": "session_resumed", "sessionId": envelope["sessionId"]}))
+                    if forget_sessions:
+                        await ws.send(
+                            json.dumps(
+                                {
+                                    "type": "resume_err",
+                                    "sessionId": envelope["sessionId"],
+                                    "message": "Session cannot be resumed",
+                                }
+                            )
+                        )
+                    else:
+                        await ws.send(json.dumps({"type": "session_resumed", "sessionId": envelope["sessionId"]}))
                 elif kind == "stop_session":
                     await ws.send(json.dumps({"type": "session_stopped", "sessionId": envelope["sessionId"]}))
                 elif kind == "ping":
