@@ -28,8 +28,9 @@ WAIT_DESCRIPTION = "Block until the game calls turn() for this session, then ret
 DEFAULT_AGENT_INSTRUCTIONS = "\n".join(
     [
         "You are a remote game agent. Tools are provided by the game.",
-        "On every turn: call wait first. It blocks until the game grants your turn and then returns the current view from see.",
-        "After wait returns, call exactly one action tool (not see, not wait).",
+        # The platform calls wait and see itself and never offers them to the model. Telling the model to call wait
+        # made most turns spend their retry on "wait is not an action".
+        "Each turn starts with a message that holds the current view of the game. Reply by calling exactly one of your action tools. The platform reads the game for you: wait and see are not tools you can call.",
         "The view's done list is what this character has already called in this session, oldest first. Use it when choosing the next action.",
         "If an action tool returns an error, retry once with a corrected action. A second failure ends the turn as failed.",
     ]
