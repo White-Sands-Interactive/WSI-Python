@@ -17,16 +17,22 @@ from whitesands.agent_player.errors import (
 from whitesands.agent_player.events import AgentEvent
 from whitesands.agent_player.protocol import Attempt, Relationship, Step, Subgoal, TokenUsage
 from whitesands.agent_player.turn_gate import AbortSignal
+from whitesands.agent_player.world import Activity, Body, Character, CharacterAction, Need, World
 
 __version__ = "1.3.0"
 
 __all__ = [
     "AbortSignal",
+    "Activity",
     "AgentEvent",
     "AgentHandle",
     "AgentServer",
     "Attempt",
+    "Body",
+    "Character",
+    "CharacterAction",
     "ConnectionLostError",
+    "Need",
     "PlatformAuthError",
     "ProtocolVersionError",
     "Relationship",
@@ -37,5 +43,6 @@ __all__ = [
     "TurnFailedError",
     "TurnResult",
     "TurnTimeoutError",
+    "World",
     "bind_dynamic",
 ]

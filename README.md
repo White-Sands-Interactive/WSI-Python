@@ -263,6 +263,43 @@ agents = AgentServer(memory_path="saves/agents.sqlite")
 await agents.start(ferry, name="Ferryman", goal="Get the wolf, the goat, and the cabbage onto the far bank.")
 ```
 
+### World
+
+`World` builds a living world on top of the agent player, so a game doesn't write a view or actions per character. The game provides places, things with activities, and a body per character with `get_position`, `move_to`, `stop` and `say`. `World` gives each character its actions (`say`, `go_to`, `approach`, `use`, `join`, `follow`, `invite`, `give`, `emote`, `idle`), carries speech between characters and players, and decides when a character needs a turn. Who each character is comes from its story in the web app.
+
+```python
+from whitesands.agent_player import Activity, AgentServer, World
+
+world = World(AgentServer(), name="Sandy Shores", about="A small beach town.")
+world.add_place("cafe", description="Mia's cafe", position=(60, 0))
+world.add_thing(
+    "espresso_machine",
+    place="cafe",
+    position=(64, -4),
+    activities={"make_coffee": Activity("Make a coffee", seconds=6, gives="coffee")},
+)
+await world.add_character(id=mia_character_id, name="Mia", body=mia_body, home="cafe")
+world.add_person("Alex", lambda: alex_position)
+world.on(lambda event: print(event["type"], event))
+world.start()
+world.say("Alex", "Hi Mia!")
+```
+
+Call `World` from the asyncio loop that runs the `AgentServer`. Positions are `(x, y)` or `(x, y, z)`. Events are dicts, listed on `World.on`.
+
+An activity with `shared=True` can be done by several people at once. Tell the world what a player is doing with `person_activity`, and a character doing the same activity is told they are doing it together:
+
+```python
+world.person_activity("Alex", "boombox", "dance")  # started
+world.person_activity("Alex", None)  # stopped
+```
+
+`add_character` takes `actions`, a list of `CharacterAction`, for things only your game has.
+
+A failed turn is tried again after `retry_seconds`, then more slowly. A character whose session ended gets a new one before its next turn, and a `restarted` event is emitted. When the connection is lost for good, `World` stops giving turns.
+
+No character takes a turn while no player is in the world, unless you set `pause_when_empty=False`. `await world.pause()` also closes every character's session, and `await world.resume()` opens new ones.
+
 ### Testing without a platform
 
 `whitesands.agent_player.testing.create_test_platform` runs the same wait, act, and retry loop in memory. The script is the list of tool calls, in order. No key and no socket. Every session on that server consumes the script from one shared queue.

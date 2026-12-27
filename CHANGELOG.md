@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `World`: describe places, things and characters once. It builds each character's view and actions, carries speech, runs shared activities with players, and decides when a character gets a turn. It behaves like `World` in the other SDKs.
 - `AgentServer(platform_url=...)` connects to another platform. Without it the SDK uses `wss://api.whitesandsint.com`, as before.
 - `handle.subgoals()` returns the subgoals the model is working on, and `handle.is_busy()` tells whether a turn is being played.
 - A `connectionLost` event is emitted when the SDK stops trying to reconnect. Every session has then ended, and `turn()` raises `ConnectionLostError` at once.
