@@ -325,12 +325,21 @@ class SessionActionLog:
         self._memory = memory
         self._session_id = session_id
         self._character = character
+        self._forgotten = False
 
     def record(self, entry: dict[str, Any]) -> None:
+        # An action can finish after its session ended and its history was deleted.
+        if self._forgotten:
+            return
         self._memory.record(self._session_id, self._character, entry)
 
     def done(self) -> list[dict[str, Any]]:
         return self._memory.done(self._session_id)
+
+    def forget(self) -> None:
+        """Delete this session's history and stop recording."""
+        self._forgotten = True
+        self._memory.forget(self._session_id)
 
 
 class SessionMcpServer:

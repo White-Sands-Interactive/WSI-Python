@@ -36,7 +36,7 @@ async def _hello_errors():
     outdated = AgentServer(platform_key="pk_test", memory_path=False)
     outdated._platform_url = platform["url"]
     try:
-        await outdated.start(Pawn())
+        await outdated.start(Pawn(), player_id=PLAYER_ID)
         raise AssertionError("expected ProtocolVersionError")
     except ProtocolVersionError:
         pass
@@ -44,15 +44,14 @@ async def _hello_errors():
         await outdated.close()
     assert platform["received"][0]["type"] == "hello"
     assert platform["received"][0]["protocolVersion"] == PROTOCOL_VERSION
-    assert platform["received"][0]["sdkVersion"] == "1.2.0"
-    assert SDK_VERSION == "1.2.0"
+    assert platform["received"][0]["sdkVersion"] == SDK_VERSION
     await platform["close"]()
 
     platform = await _fake_platform({"code": "AUTH", "message": "bad key"})
     unauthorized = AgentServer(platform_key="pk_wrong", memory_path=False)
     unauthorized._platform_url = platform["url"]
     try:
-        await unauthorized.start(Pawn())
+        await unauthorized.start(Pawn(), player_id=PLAYER_ID)
         raise AssertionError("expected PlatformAuthError")
     except PlatformAuthError:
         pass
@@ -132,7 +131,7 @@ async def _interrupt_during_hello():
         memory_path=False,
     )
     agents._platform_url = platform["url"]
-    started = asyncio.create_task(agents.start(Pawn()))
+    started = asyncio.create_task(agents.start(Pawn(), player_id=PLAYER_ID))
     try:
         await _wait_for(lambda: any(item.get("type") == "hello" for item in platform["received"]))
         _interrupt(agents)
@@ -584,6 +583,8 @@ async def _fake_platform(
 ):
     received = []
     sockets = []
+    # Tests change these while the platform runs.
+    control = {"hello_err": hello_err, "drop_resumes": 0}
 
     async def handler(ws):
         sockets.append(ws)
@@ -597,8 +598,8 @@ async def _fake_platform(
                 if kind == "hello":
                     if hold_hello:
                         continue
-                    if hello_err:
-                        await ws.send(json.dumps({"type": "hello_err", **hello_err}))
+                    if control["hello_err"]:
+                        await ws.send(json.dumps({"type": "hello_err", **control["hello_err"]}))
                     else:
                         await ws.send(
                             json.dumps(
@@ -628,6 +629,10 @@ async def _fake_platform(
                             started["relationships"] = relationships
                         await ws.send(json.dumps(started))
                 elif kind == "resume_session":
+                    if control["drop_resumes"] > 0:
+                        control["drop_resumes"] -= 1
+                        _abort(ws)
+                        return
                     if forget_sessions:
                         await ws.send(
                             json.dumps(
@@ -654,7 +659,7 @@ async def _fake_platform(
         server.close()
         await server.wait_closed()
 
-    return {"url": f"ws://127.0.0.1:{port}", "received": received, "sockets": sockets, "close": close}
+    return {"url": f"ws://127.0.0.1:{port}", "received": received, "sockets": sockets, "control": control, "close": close}
 
 
 def _abort(ws):

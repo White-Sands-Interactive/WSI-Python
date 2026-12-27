@@ -39,6 +39,7 @@ class PlatformConnection:
         on_reconnect: Callable[[], None] | None = None,
         on_session_lost: Callable[[str, str], None] | None = None,
         on_error: Callable[[BaseException], None] | None = None,
+        on_give_up: Callable[[str], None] | None = None,
         sessions: Callable[[], list[dict[str, str]]] | None = None,
         logger: Any = None,
     ) -> None:
@@ -49,6 +50,7 @@ class PlatformConnection:
         self._on_reconnect = on_reconnect
         self._on_session_lost = on_session_lost
         self._on_error = on_error
+        self._on_give_up = on_give_up
         self._sessions = sessions
         self._logger = logger
         self.client_id = str(uuid.uuid4())
@@ -205,6 +207,7 @@ class PlatformConnection:
             if self._closed or not self._ever_connected:
                 self._fail_waiters(RuntimeError("platform connection closed"))
                 return
+            self._fail_waiters(RuntimeError("platform connection closed"), ":resume")
             if self._reconnecting:
                 return
             if self._on_disconnect is not None:
@@ -212,6 +215,9 @@ class PlatformConnection:
             self._schedule_reconnect()
 
     def _handle_message(self, ws: Any, hello: asyncio.Future[str], raw: Any) -> None:
+        if hello.done() and self._ws is not ws:
+            # A replaced socket has nothing more to say.
+            return
         if isinstance(raw, bytes):
             raw = raw.decode()
         try:
@@ -293,6 +299,7 @@ class PlatformConnection:
             self._closed = True
             error = ConnectionLostError("Could not reconnect to the platform")
             self._report_error(error)
+            self._give_up(str(error))
             self._fail_waiters(error)
             return
         delay = min(SESSION_RESUME_GRACE_MS, 250 * 2**self._reconnect_attempt) / 1000
@@ -309,8 +316,10 @@ class PlatformConnection:
             return
 
     async def _reconnect(self) -> None:
+        ws: Any = None
         try:
             await self._open_socket()
+            ws = self._ws
             self._ever_connected = True
             self._reconnect_attempt = 0
             self._reconnecting = False
@@ -335,14 +344,24 @@ class PlatformConnection:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self._reconnecting = False
-            if self._closed:
+            if ws is not None and self._ws is not ws:
+                # This attempt's socket dropped after hello, and its reader already scheduled the next one.
                 return
+            self._reconnecting = False
+            # A refused login closes the connection too, so look for it before the closed check.
             if isinstance(exc, (PlatformAuthError, ProtocolVersionError)):
                 self._closed = True
                 self._report_error(exc)
+                self._give_up(str(exc))
                 self._fail_waiters(exc)
                 return
+            if self._closed:
+                return
+            # Drop the socket this attempt opened before trying again.
+            stale = self._ws
+            self._ws = None
+            self._stop_heartbeat()
+            _abort(stale)
             self._schedule_reconnect()
 
     def _flush_outbox(self) -> None:
@@ -413,10 +432,13 @@ class PlatformConnection:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    def _fail_waiters(self, error: BaseException) -> None:
-        entries = list(self._pending.items())
-        self._pending.clear()
-        for _, (future, handle) in entries:
+    def _give_up(self, reason: str) -> None:
+        if self._on_give_up is not None:
+            self._on_give_up(reason)
+
+    def _fail_waiters(self, error: BaseException, kind: str = "") -> None:
+        for key in [key for key in self._pending if key.endswith(kind)]:
+            future, handle = self._pending.pop(key)
             handle.cancel()
             if not future.done():
                 future.set_exception(error)

@@ -27,7 +27,7 @@ Set the platform key, then start one agent per character. The key belongs to the
 export WSI_PLATFORM_KEY=pk_...
 ```
 
-The SDK connects to `wss://api.whitesandsint.com`. That address is not read from the environment or from the command line.
+The SDK connects to `wss://api.whitesandsint.com`. To use another platform, pass `platform_url` in code. The address is not read from the environment or from the command line.
 
 ```python
 from whitesands.agent_player import AgentServer
@@ -173,7 +173,7 @@ async with AgentServer() as agents:
 | `ProtocolVersionError` | This SDK and the platform disagree on the protocol |
 | `TurnFailedError` | The action and the retry both failed. `error.attempts` lists both calls |
 | `TurnTimeoutError` | The platform did not finish within `timeout_ms` |
-| `ConnectionLostError` | The socket dropped and the session could not be resumed |
+| `ConnectionLostError` | The SDK stopped trying to reconnect. Every session has ended |
 | `SessionEndedError` | The platform ended the session, or a resume was refused. Later `turn()` calls fail at once. Start a new session to keep playing |
 
 The SDK reconnects with backoff. A disconnected session can be resumed for 30 seconds.
@@ -221,14 +221,17 @@ stop = ada.on(lambda event: print(event.type, event.action))
 | `sessionEnded` | `session_id`, `error` |
 | `disconnected` | none. No `session_id` |
 | `reconnected` | none. No `session_id` |
+| `connectionLost` | `error`. No `session_id`. The SDK stopped trying to reconnect, and every session has ended |
 
-`disconnected` and `reconnected` are connection events. They are delivered to `agents.on` only.
+`disconnected`, `reconnected`, and `connectionLost` are connection events. They are delivered to `agents.on` only.
+
+`handle.subgoals()` returns the active subgoals, each with `id`, `objective`, and `progress`. `handle.is_busy()` is true while a turn is being played.
 
 ### Action history
 
 Every `start()` records that character's calls in one SQLite file, `.wsi/agent-memory.sqlite` in the process's current directory. The directory is created on the first `start()`. Deleting it is safe. The next start creates it again.
 
-The next `see()` view includes `done`, oldest first, up to the last 50 calls for that session:
+The next `see()` view includes `done`, oldest first, with the last 50 calls for that session:
 
 ```json
 {
@@ -240,7 +243,7 @@ The next `see()` view includes `done`, oldest first, up to the last 50 calls for
 }
 ```
 
-A refused call is `{ "ok": false, "error": "..." }`. A new `start()` has an empty `done` list. Older rows stay in the file. Two characters on one server share the file and see only their own rows. The name on each row is the `name` passed to `start()`, or the class name.
+A refused call is `{ "ok": false, "error": "..." }`. Calls older than the last 50 are folded into one first entry that counts them, `{ "summary": { "move": 12 }, "lastError": "..." }`. A new `start()` has an empty `done` list, and a session's rows are deleted when it ends. Two characters on one server share the file and see only their own rows. The name on each row is the `name` passed to `start()`, or the class name.
 
 ```python
 agents = AgentServer(memory_path="saves/agents.sqlite")
@@ -250,7 +253,7 @@ agents = AgentServer(memory_path="saves/agents.sqlite")
 
 `memory=True` on `start()` is different. The platform keeps that character's memory and relationships, including across sessions. That session's view has no local `done` list. `handle.observe(text, about)` adds an event without a turn, and only while the socket is up. `handle.relationships()` reads how the character feels about people, keyed by lower-case name. An inline platform has nowhere to send `observe`.
 
-`max_actions` asks the platform to play that many game actions in one turn, from 1 to 4. `subgoals=False` takes away `add_subgoal`, `update_subgoal`, and `complete_subgoal`. The platform owns those tools. This SDK only forwards the flag and emits `subgoal` when the platform reports one.
+`max_actions` asks the platform to play that many game actions in one turn, from 1 to 4. Anything else raises `ValueError` before connecting. `subgoals=False` takes away `add_subgoal`, `update_subgoal`, and `complete_subgoal`. The platform owns those tools. This SDK only forwards the flag and emits `subgoal` when the platform reports one.
 
 ### Goal and instructions
 
@@ -260,9 +263,48 @@ agents = AgentServer(memory_path="saves/agents.sqlite")
 await agents.start(ferry, name="Ferryman", goal="Get the wolf, the goat, and the cabbage onto the far bank.")
 ```
 
+### World
+
+`World` builds a living world on top of the agent player, so a game doesn't write a view or actions per character. The game provides places, things with activities, and a body per character with `get_position`, `move_to`, `stop` and `say`. `World` gives each character its actions (`say`, `go_to`, `approach`, `use`, `join`, `follow`, `invite`, `give`, `emote`, `idle`), carries speech between characters and players, and decides when a character needs a turn. Who each character is comes from its story in the web app.
+
+```python
+from whitesands.agent_player import Activity, AgentServer, World
+
+world = World(AgentServer(), name="Sandy Shores", about="A small beach town.")
+world.add_place("cafe", description="Mia's cafe", position=(60, 0))
+world.add_thing(
+    "espresso_machine",
+    place="cafe",
+    position=(64, -4),
+    activities={"make_coffee": Activity("Make a coffee", seconds=6, gives="coffee")},
+)
+await world.add_character(id=mia_character_id, name="Mia", body=mia_body, home="cafe")
+world.add_person("Alex", lambda: alex_position)
+world.on(lambda event: print(event["type"], event))
+world.start()
+world.say("Alex", "Hi Mia!")
+```
+
+Call `World` from the asyncio loop that runs the `AgentServer`. Positions are `(x, y)` or `(x, y, z)`. Events are dicts, listed on `World.on`.
+
+An activity with `shared=True` can be done by several people at once. Tell the world what a player is doing with `person_activity`, and a character doing the same activity is told they are doing it together:
+
+```python
+world.person_activity("Alex", "boombox", "dance")  # started
+world.person_activity("Alex", None)  # stopped
+```
+
+`add_character` takes `actions`, a list of `CharacterAction`, for things only your game has.
+
+A failed turn is tried again after `retry_seconds`, then more slowly. A character whose session ended gets a new one before its next turn, and a `restarted` event is emitted. When the connection is lost for good, `World` stops giving turns.
+
+No character takes a turn while no player is in the world, unless you set `pause_when_empty=False`. `await world.pause()` also closes every character's session, and `await world.resume()` opens new ones.
+
 ### Testing without a platform
 
 `whitesands.agent_player.testing.create_test_platform` runs the same wait, act, and retry loop in memory. The script is the list of tool calls, in order. No key and no socket. Every session on that server consumes the script from one shared queue.
+
+An entry that is a list plays several actions in one turn, up to `max_actions`. The subgoal tools work in a script too, and are not a move. Pass an object with a `decide` method instead of a script to choose actions in code.
 
 ```python
 from whitesands.agent_player import AgentServer

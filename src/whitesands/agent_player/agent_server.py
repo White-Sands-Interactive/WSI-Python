@@ -7,6 +7,7 @@ it is. The platform chooses the action.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import os
 import re
@@ -25,6 +26,7 @@ from whitesands.agent_player.protocol import (
     PLATFORM_URL,
     Relationship,
     Step,
+    Subgoal,
     TokenUsage,
     TurnReport,
     relationships_from_wire,
@@ -34,6 +36,8 @@ from whitesands.agent_player.reflect import reflect_player
 from whitesands.agent_player.turn_gate import TurnGate
 
 DEFAULT_TURN_TIMEOUT_MS = 60_000
+MAX_ACTIONS_PER_TURN = 4
+MAX_SUBGOAL_NOTES = 5
 _CHARACTER_ID = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -69,6 +73,8 @@ class StartSession:
     logger: Any = None
     on_event: Callable[[AgentEvent], None] | None = None
     on_usage: Callable[[int], Any] | None = None
+    max_actions: int | None = None
+    subgoals: bool | None = None
 
 
 class AgentHandle:
@@ -82,6 +88,8 @@ class AgentHandle:
         on: Callable[[EventListener], Callable[[], None]],
         observe: Callable[[str, str | None], None],
         relationships: Callable[[], dict[str, Relationship]],
+        subgoals: Callable[[], list[Subgoal]],
+        is_busy: Callable[[], bool],
     ) -> None:
         self.session_id = session_id
         self._turn = turn
@@ -89,6 +97,8 @@ class AgentHandle:
         self._on = on
         self._observe = observe
         self._relationships = relationships
+        self._subgoals = subgoals
+        self._is_busy = is_busy
 
     async def turn(self, *, timeout_ms: int | None = None, signal: Any = None) -> TurnResult:
         """Grant this session one turn.
@@ -119,6 +129,14 @@ class AgentHandle:
         """How this character feels about each person, keyed by lower-case name."""
         return self._relationships()
 
+    def subgoals(self) -> list[Subgoal]:
+        """The subgoals the model is working on in this session."""
+        return self._subgoals()
+
+    def is_busy(self) -> bool:
+        """True while a turn is being played."""
+        return self._is_busy()
+
 
 class _Session:
     def __init__(
@@ -138,6 +156,8 @@ class _Session:
         self.mux: Any = None
         self.memory = False
         self.relationships: dict[str, Relationship] = {}
+        self.subgoals: list[Subgoal] = []
+        self.actions: SessionActionLog | None = None
 
 
 class AgentServer:
@@ -145,6 +165,7 @@ class AgentServer:
         self,
         *,
         platform_key: str | None = None,
+        platform_url: str | None = None,
         inline: Any = None,
         instructions: str | None = None,
         turn_timeout_ms: int | None = None,
@@ -158,7 +179,7 @@ class AgentServer:
                 "Set WSI_PLATFORM_KEY or pass platform_key, unless an inline platform is provided"
             )
         self._platform_key = resolved_key or "inline"
-        self._platform_url = PLATFORM_URL
+        self._platform_url = platform_url or PLATFORM_URL
         self._inline = inline
         self._server_instructions = instructions
         self._turn_timeout_ms = turn_timeout_ms
@@ -167,7 +188,7 @@ class AgentServer:
         self._connection: PlatformConnection | None = None
         self._sessions: dict[str, _Session] = {}
         self._listeners: set[EventListener] = set()
-        self._ended: dict[str, str] = {}
+        self._ended: dict[str, Callable[[], Exception]] = {}
         self._background: set[asyncio.Task[Any]] = set()
         self._memory: SessionMemory | None = None
         self._started = False
@@ -193,7 +214,8 @@ class AgentServer:
             on_disconnect=lambda: self._emit(AgentEvent(type="disconnected")),
             on_reconnect=lambda: self._emit(AgentEvent(type="reconnected")),
             on_session_lost=self._end_session,
-            on_error=self._on_connection_error,
+            on_error=lambda error: log(self._logger, "error", str(error)),
+            on_give_up=self._lose_connection,
             sessions=lambda: [
                 {"session_id": session.id, "session_token": session.token}
                 for session in self._sessions.values()
@@ -228,8 +250,9 @@ class AgentServer:
         subgoal tools away. ``own_instructions=True`` sends only this start's
         ``instructions``, without the default prompt.
         """
-        await self.connect()
         character_id = _require_player_id(player_id, required=self._inline is None)
+        _check_max_actions(max_actions)
+        await self.connect()
         reflected = reflect_player(instance)
         session_id = str(uuid.uuid4())
         session_token = str(uuid.uuid4())
@@ -250,6 +273,7 @@ class AgentServer:
         )
         session = _Session(session_id, session_token, player_name, gate, server)
         session.memory = memory is True
+        session.actions = actions
 
         if self._inline is not None:
             server_transport, client_transport = InMemoryTransport.create_linked_pair()
@@ -268,6 +292,8 @@ class AgentServer:
                     player_id=character_id,
                     logger=self._logger,
                     on_event=self._emit,
+                    max_actions=max_actions,
+                    subgoals=subgoals,
                 )
             )
         else:
@@ -292,7 +318,7 @@ class AgentServer:
                 body["goal"] = goal
             if memory:
                 body["memory"] = True
-            if isinstance(max_actions, int) and not isinstance(max_actions, bool) and max_actions != 0:
+            if max_actions is not None:
                 body["maxActions"] = max_actions
             if subgoals is False:
                 body["subgoals"] = False
@@ -364,14 +390,16 @@ class AgentServer:
             lambda listener: self._on_session(session_id, listener),
             lambda text, about=None: self._observe(session_id, text, about),
             lambda: self._relationships(session_id),
+            lambda: self._subgoals(session_id),
+            lambda: self._is_busy(session_id),
         )
 
     async def _turn(self, session_id: str, *, timeout_ms: int | None = None, signal: Any = None) -> TurnResult:
         session = self._sessions.get(session_id)
         if session is None:
             ended = self._ended.get(session_id)
-            if ended:
-                raise SessionEndedError(ended)
+            if ended is not None:
+                raise ended()
             raise RuntimeError(f"Unknown session {session_id}")
         if timeout_ms is None:
             timeout_ms = self._turn_timeout_ms if self._turn_timeout_ms is not None else DEFAULT_TURN_TIMEOUT_MS
@@ -401,21 +429,22 @@ class AgentServer:
         return unsubscribe
 
     def _emit(self, event: AgentEvent) -> None:
+        session = self._sessions.get(event.session_id) if event.session_id else None
+        if session is not None and event.type == "subgoal" and not event.error:
+            _apply_subgoal(session.subgoals, event.action, event.args or {})
         for listener in list(self._listeners):
             listener(event)
-        if event.type in ("disconnected", "reconnected") or not event.session_id:
-            return
-        session = self._sessions.get(event.session_id)
         if session is None:
             return
         for listener in list(session.listeners):
             listener(event)
 
-    def _on_connection_error(self, error: BaseException) -> None:
-        log(self._logger, "error", str(error))
-        if isinstance(error, ConnectionLostError):
-            for session in self._sessions.values():
-                session.gate.fail_turn(error)
+    def _lose_connection(self, reason: str) -> None:
+        """Reconnecting stopped for good, so no session on this connection can go on."""
+        message = f"Connection to the platform was lost: {reason}"
+        for session in list(self._sessions.values()):
+            self._drop_session(session, lambda: ConnectionLostError(message))
+        self._emit(AgentEvent(type="connectionLost", error=reason))
 
     def _handle_envelope(self, envelope: dict[str, Any]) -> None:
         kind = envelope.get("type")
@@ -441,19 +470,26 @@ class AgentServer:
 
     def _end_session(self, session_id: str, reason: str | None) -> None:
         """The platform ended a session this server still holds."""
-        session = self._sessions.pop(session_id, None)
+        session = self._sessions.get(session_id)
         if session is None:
             return
         message = f"The platform ended this session: {reason}" if reason else "The platform ended this session"
-        self._ended[session_id] = message
         log(self._logger, "warn", f"{session.name}: {message}")
+        self._drop_session(session, lambda: SessionEndedError(message))
         event = AgentEvent(type="sessionEnded", session_id=session_id, error=reason or "")
         for listener in list(self._listeners):
             listener(event)
         for listener in list(session.listeners):
             listener(event)
-        session.gate.fail_turn(SessionEndedError(message))
+
+    def _drop_session(self, session: _Session, error: Callable[[], Exception]) -> None:
+        """Forget a session that ended on its own. The running turn and every later one raise error()."""
+        self._sessions.pop(session.id, None)
+        self._ended[session.id] = error
+        session.gate.fail_turn(error())
         session.gate.reset()
+        if session.actions is not None:
+            session.actions.forget()
         self._close_server_soon(session.server)
 
     def _close_server_soon(self, server: SessionMcpServer) -> None:
@@ -490,6 +526,14 @@ class AgentServer:
         if session is None:
             return {}
         return dict(session.relationships)
+
+    def _subgoals(self, session_id: str) -> list[Subgoal]:
+        session = self._sessions.get(session_id)
+        return copy.deepcopy(session.subgoals) if session is not None else []
+
+    def _is_busy(self, session_id: str) -> bool:
+        session = self._sessions.get(session_id)
+        return session is not None and session.gate.busy
 
     def _emit_wire_event(self, envelope: dict[str, Any]) -> None:
         session_id = str(envelope.get("sessionId") or "")
@@ -584,6 +628,8 @@ class AgentServer:
         if session is None:
             return
         session.gate.reset()
+        if session.actions is not None:
+            session.actions.forget()
         if self._inline is not None:
             await self._inline.stop_session(session_id)
         elif self._connection is not None:
@@ -624,6 +670,31 @@ def _require_player_id(raw: str | None, *, required: bool) -> str:
             + " is not a character ID. Copy the ID from the character in the web app"
         )
     return character_id
+
+
+def _check_max_actions(value: Any) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_ACTIONS_PER_TURN:
+        raise ValueError(f"max_actions must be from 1 to {MAX_ACTIONS_PER_TURN}")
+
+
+def _apply_subgoal(subgoals: list[Subgoal], action: str | None, args: dict[str, Any]) -> None:
+    """Keep the handle's list in step with the platform's subgoal board."""
+    subgoal_id = str(args.get("id") or "")
+    if not subgoal_id:
+        return
+    if action == "add_subgoal":
+        subgoals.append(Subgoal(subgoal_id, str(args.get("objective") or "").strip()))
+        return
+    subgoal = next((item for item in subgoals if item.id == subgoal_id), None)
+    if subgoal is None:
+        return
+    if action == "complete_subgoal":
+        subgoals.remove(subgoal)
+    elif action == "update_subgoal":
+        note = str(args.get("progress") or "").strip()
+        subgoal.progress = [*subgoal.progress, note][-MAX_SUBGOAL_NOTES:]
 
 
 def _closed_during_start(error: BaseException) -> bool:
