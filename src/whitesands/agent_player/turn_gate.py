@@ -60,6 +60,11 @@ class TurnGate:
         self._turn_future: asyncio.Future[TurnReport] | None = None
         self._released = False
 
+    @property
+    def busy(self) -> bool:
+        """True while a turn is being played."""
+        return self._turn_future is not None and not self._turn_future.done()
+
     async def wait_for_turn(self) -> None:
         """Called by the wait tool. Blocks until turn() releases this session."""
         if self._released:
@@ -73,7 +78,7 @@ class TurnGate:
 
     async def run_turn(self, *, timeout_ms: int | None = None, signal: Any = None) -> TurnReport:
         """Unblock wait and wait for the platform's turn report."""
-        if self._turn_future is not None and not self._turn_future.done():
+        if self.busy:
             raise RuntimeError("turn() already in progress for this session")
         if signal is not None and getattr(signal, "aborted", False):
             raise _abort_error(signal)

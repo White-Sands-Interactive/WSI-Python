@@ -10,10 +10,11 @@ from typing import Any
 class AgentEvent:
     """One action, retry, failure, memory change, or connection change.
 
-    ``disconnected`` and ``reconnected`` have no session id. The other events
-    do. ``type`` is ``action``, ``retry``, ``turnFailed``, ``subgoal``,
-    ``memory``, ``relationship``, ``sessionEnded``, ``disconnected``, or
-    ``reconnected``.
+    ``disconnected``, ``reconnected``, and ``connectionLost`` have no session
+    id. The other events do. ``type`` is ``action``, ``retry``, ``turnFailed``, ``subgoal``,
+    ``memory``, ``relationship``, ``sessionEnded``, ``disconnected``,
+    ``reconnected``, or ``connectionLost``. After ``connectionLost`` the SDK has
+    stopped trying to reconnect, and every session has ended.
     """
 
     type: str

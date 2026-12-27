@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- `AgentServer(platform_url=...)` connects to another platform. Without it the SDK uses `wss://api.whitesandsint.com`, as before.
+- `handle.subgoals()` returns the subgoals the model is working on, and `handle.is_busy()` tells whether a turn is being played.
+- A `connectionLost` event is emitted when the SDK stops trying to reconnect. Every session has then ended, and `turn()` raises `ConnectionLostError` at once.
+- A login the platform refuses during a reconnect now ends the connection. Turns waiting on it used to wait out their timeout.
+- A socket whose resume failed is closed before the next attempt, and a resume wait ends with its socket. A leftover wait could close the next, healthy socket.
+- `max_actions` outside 1 to 4 raises `ValueError`. It and `player_id` are checked before connecting.
+- `done` keeps the newest 50 actions and folds older ones into one first entry, `{"summary": {"move": 12}, "lastError": "..."}`. A session's rows are deleted when it ends.
+- `create_test_platform` also takes your own model, plays the subgoal tools, and plays several actions in one turn when a script entry is a list. A model that raises fails that turn, not the session.
+- The SDK reports its real version to the platform. 1.3.0 reported 1.2.0.
+
 ## 1.3.0
 
 - A platform session requires `player_id`, the character UUID from the web app. One platform key covers every character in the game. `start_session` sends that id as `playerId`. The offline test platform does not require one. A character this key cannot play fails `start()` with the platform's reason.

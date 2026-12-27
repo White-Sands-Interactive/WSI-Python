@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 PROTOCOL_VERSION = 1
-SDK_VERSION = "1.2.0"
+SDK_VERSION = "1.3.0"
 
 # How long a disconnected session can be resumed. Shared by both sides.
 SESSION_RESUME_GRACE_MS = 30_000
@@ -57,6 +57,15 @@ class Step:
     args: dict[str, Any]
     result: Any = None
     error: str | None = None
+
+
+@dataclass
+class Subgoal:
+    """One active subgoal the model set for this session. progress holds its newest notes, oldest first."""
+
+    id: str
+    objective: str
+    progress: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
