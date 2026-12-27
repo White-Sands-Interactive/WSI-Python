@@ -19,7 +19,7 @@ from whitesands.agent_player.protocol import Attempt, Relationship, Step, Subgoa
 from whitesands.agent_player.turn_gate import AbortSignal
 from whitesands.agent_player.world import Activity, Body, Character, CharacterAction, Need, World
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 __all__ = [
     "AbortSignal",

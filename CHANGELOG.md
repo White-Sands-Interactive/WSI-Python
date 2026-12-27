@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
 - `World`: describe places, things and characters once. It builds each character's view and actions, carries speech, runs shared activities with players, and decides when a character gets a turn. It behaves like `World` in the other SDKs.
 - `AgentServer(platform_url=...)` connects to another platform. Without it the SDK uses `wss://api.whitesandsint.com`, as before.
