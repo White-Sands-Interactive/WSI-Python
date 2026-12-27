@@ -209,7 +209,8 @@ async def _goal():
     assert seen["goal"] == "Collect wood"
     assert seen["player_id"] == "3f6c2d1e-8b7a-4c5d-9e0f-1a2b3c4d5e6f"
     assert "Stay calm." in seen["instructions"]
-    assert "call wait first" in seen["instructions"]
+    assert "wait and see are not tools you can call" in seen["instructions"]
+    assert "call wait first" not in seen["instructions"]
     assert "done list" in seen["instructions"]
     await agents.close()
 
